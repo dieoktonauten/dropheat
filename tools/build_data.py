@@ -105,7 +105,8 @@ def objekte(work, k):
         if e and x is not None and innen(x, y):
             layers.setdefault(e, set()).add((x, y))
     floor = [f for f in json.load(open(f"{work}/floor.json")) if innen(f[0] + f[2] / 2, f[1] + f[2] / 2)]
-    return {"layers": {e: sorted(v) for e, v in layers.items()}, "floor": floor}
+    boden = sorted((b for b in json.load(open(f"{work}/boden.json")) if innen(b[0], b[1])), key=lambda b: -b[2])  # Große zuerst, kleine liegen obenauf
+    return {"layers": {e: sorted(v) for e, v in layers.items()}, "floor": floor, "boden": boden}
 
 
 def loot(pool):
@@ -160,7 +161,7 @@ def main():
     for k, work in zip((br, next(k for k in karten if k["id"] == "springfield")), sys.argv[1:3]):
         if os.path.exists(f"{work}/actors.jsonl"):
             o = objekte(work, k); schreibe(k["id"], o)
-            print(k["name"], {e: len(v) for e, v in o["layers"].items()}, sum(f[3] for f in o["floor"]), "Floor-Loot-Punkte")
+            print(k["name"], {e: len(v) for e, v in o["layers"].items()}, sum(f[3] for f in o["floor"] + o["boden"]), "Floor-Loot-Punkte")
     schreibe("karten", {"build": build, "stand": datetime.date.today().isoformat(), "karten": karten})
     print([(k["id"], len(k["pois"]), [p[1] for p in k["pools"]]) for k in karten])
 

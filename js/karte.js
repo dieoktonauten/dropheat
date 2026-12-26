@@ -1,11 +1,11 @@
-// Zeichenfläche: Kartenbild, Objekte, Floor-Loot-Felder und eigene Zeichnungen.
+// Zeichenfläche: Kartenbild, Objekte, Floor-Loot-Stellen und eigene Zeichnungen.
 // Weltmaß ist die Spiel-Einheit (1 = 1 cm).
 import { EBENEN, GLYPH, RAENGE, farbeVonObjekt } from "./daten.js";
 import { entpacke } from "./projekt.js";
 const pfade = {};
 const pfad = d => pfade[d] ||= new Path2D(d);
 const puffer = new WeakMap();
-export const FELDFARBE = n => n >= 40 ? "#7a1fa2" : n >= 22 ? "#e02d5c" : n >= 9 ? "#ff9d2e" : "#ffe98a";
+export const FELDFARBE = n => n >= 12 ? "#7a1fa2" : n >= 6 ? "#e02d5c" : n >= 3 ? "#ff9d2e" : "#ffe98a";
 export const strecke = p => p.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0) / 100;
 
 export class Karte {
@@ -21,12 +21,12 @@ export class Karte {
   }
   // Andere Insel: Bild, Maße und Objekte austauschen
   zeigeKarte(k, objekte) {
-    this.k = k; this.d = { ...k, layers: objekte?.layers || {}, floor: objekte?.floor || [] };
+    this.k = k; this.d = { ...k, layers: objekte?.layers || {}, floor: objekte?.floor || [], boden: objekte?.boden || [] };
     this.x0 = k.cx - k.span / 2; this.y0 = k.cy - k.span / 2; this.saum = null; this.spot = null; this.entwurf = null;
     const b = this.bild = new Image(); b.onload = () => this.neu(); b.src = `img/${k.id}.webp`;
     if (this.w) this.alles();
   }
-  setzeObjekte(o) { this.d.layers = o.layers; this.d.floor = o.floor; this.neu(); }
+  setzeObjekte(o) { this.d.layers = o.layers; this.d.floor = o.floor; this.d.boden = o.boden || []; this.neu(); }
   groesse() {
     const r = this.c.getBoundingClientRect();
     if (!r.width || !r.height) return;
@@ -90,18 +90,24 @@ export class Karte {
     if (y > 0) saum(this.saum[0], 0, y + 2);
     if (y + k < h) saum(this.saum[1], y + k - 2, h - y - k + 2);
   }
+  // Kreis = Stelle, an der der Loot liegt (Größe = wie ungenau der Platz ist). Gestricheltes Feld = Platz unbekannt.
   felder(g) {
     const s = this.sicht.s;
-    for (const [x, y, gr, n] of this.d.floor) {
-      const [a, b] = this.schirm(x, y), k = gr * s;
-      g.globalAlpha = .5; g.fillStyle = FELDFARBE(n); g.fillRect(a + .5, b + .5, k - 1, k - 1); g.globalAlpha = 1;
+    g.save(); g.setLineDash([5, 5]); g.lineWidth = 1.5; g.strokeStyle = "rgba(255,255,255,.55)";
+    if (s > .0045) for (const [x, y, gr] of this.d.floor) { const [a, b] = this.schirm(x, y), k = gr * s; g.strokeRect(a + 2, b + 2, k - 4, k - 4); }
+    g.restore(); g.save(); g.lineWidth = 1.5;
+    for (const [x, y, r, n] of this.d.boden) {
+      const [a, b] = this.schirm(x, y), k = Math.max(4, r * s);
+      if (a < -k || b < -k || a > this.w + k || b > this.h + k) continue;
+      g.beginPath(); g.arc(a, b, k, 0, 7); g.fillStyle = g.strokeStyle = FELDFARBE(n);
+      g.globalAlpha = k > 9 ? .38 : .75; g.fill(); g.globalAlpha = .95; g.stroke();
     }
+    g.restore();
   }
   feldZahlen(g) {
-    for (const [x, y, gr, n] of this.d.floor) {
-      const [a, b] = this.schirm(x, y), k = gr * this.sicht.s, px = Math.min(24, k * .42);
-      if (k > 24) k > 90 ? this.schrift(g, String(n), a + 18, b + 17, px) : this.schrift(g, String(n), a + k / 2, b + k / 2, px);
-    }
+    const s = this.sicht.s;
+    if (s > .0045) for (const [x, y, , n] of this.d.floor) { const [a, b] = this.schirm(x, y); this.schrift(g, "? " + n, a + 20, b + 15, 13); }
+    for (const [x, y, r, n] of this.d.boden) if (r * s > 11) { const [a, b] = this.schirm(x, y); this.schrift(g, String(n), a, b, Math.min(20, r * s * .8)); }
   }
   // Weit weg nur Punkte, näher dran die Bilder aus dem Spiel.
   fern() { return this.sicht.s < .0062; }

@@ -40,13 +40,13 @@ function zeigeEbenen() {
   const schalter = (an, fn) => el("input", { type: "checkbox", checked: an, onchange: e => { fn(e.target.checked); sichere(); karte.neu(); } });
   const orte = k.pois.filter(p => p[3] || reload()).sort((a, b) => a[0].localeCompare(b[0], "de")), da = !!k.objekte;
   const sprung = el("select", { id: "ort", onchange: e => { const p = orte[e.target.value]; if (p) { karte.hin(p[1], p[2], .011); zeigTab(null); } } }, el("option", { value: "" }, "Ort auswählen"), orte.map((p, i) => el("option", { value: i }, p[0])));
-  const skala = el("div", {}, el("div", { class: "skala" }, "wenig", el("b"), "viel"), el("p", { class: "leise" }, "Die Zahl sagt, wie viele Floor-Loot-Punkte in dem Feld (128 × 128 m) liegen. Ohne Farbe: kein Floor Loot."));
+  const skala = el("div", {}, el("div", { class: "skala" }, "wenig", el("b"), "viel"), el("p", { class: "leise" }, "Jeder Kreis ist eine Stelle mit Floor Loot, die Zahl sagt, wie viele Punkte dort liegen. Der Platz ist aus den Spieldateien errechnet und meist auf 10 bis 30 m genau. Gestrichelte Felder mit „?“ siehst du beim Reinzoomen: Dort liegt auch Floor Loot, aber der Platz im Feld ist nicht bekannt."));
   skala.hidden = !karte.floor;
   $("#ebenen").replaceChildren(...[
     !da && el("div", { class: "hinweis" }, el("p", {}, "Für diese Insel stehen keine Kisten-Standorte in den Spieldateien. Trag sie selbst ein, dann sieht sie dein ganzes Team."), !document.body.classList.contains("schau") && taste("Kisten eintragen", () => waehle("objekt"), "")),
     da && reload() && el("div", { class: "hinweis" }, el("p", {}, "Die Standorte stammen aus der Battle-Royale-Version dieser Insel. In Reload kann Einzelnes anders stehen.")),
     da && el("h2", {}, "Floor Loot"),
-    da && el("label", { class: "ebene" }, ikon("floor"), el("span", {}, "Floor Loot anzeigen"), el("span"), el("span", { class: "n" }, viele(karte.d.floor.reduce((s, f) => s + f[3], 0))), schalter(karte.floor, v => { karte.floor = v; skala.hidden = !v; })),
+    da && el("label", { class: "ebene" }, ikon("floor"), el("span", {}, "Floor Loot anzeigen"), el("span"), el("span", { class: "n" }, viele([...karte.d.boden, ...karte.d.floor].reduce((s, f) => s + f[3], 0))), schalter(karte.floor, v => { karte.floor = v; skala.hidden = !v; })),
     da && skala,
     da && GRUPPEN.map(([titel, ks]) => {
       ks = ks.filter(anzahl); if (!ks.length) return null;
@@ -113,7 +113,15 @@ function zaehle() {
     punkte += z * t / n / n;
   }
   for (const f of karte.formen) if (f.t === "objekt") { const [a, b] = karte.punkte(f)[0]; if (Math.hypot(a - x, b - y) <= r) eigen[f.m] = (eigen[f.m] || 0) + 1; }
-  return { da, feld, punkte, eigen };
+  // Stellen: Der Loot kann überall im Kreis der Stelle liegen, also zählt der Anteil im Umkreis
+  let nah = 0;
+  for (const [bx, by, br, z] of karte.d.boden) {
+    if (Math.hypot(bx - x, by - y) > r + br) continue;
+    let t = 0, g = 0; for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const px = ((i + .5) / n * 2 - 1) * br, py = ((j + .5) / n * 2 - 1) * br; if (px * px + py * py <= br * br) { g++; if (Math.hypot(bx + px - x, by + py - y) <= r) t++; } }
+    nah += z * t / g;
+  }
+  punkte += nah;
+  return { da, feld, nah, punkte, eigen };
 }
 function itemChancen(da, punkte, eigen) {
   const m = new Map();
@@ -136,8 +144,9 @@ export function zeigeSpot() {
   if (!karte.spot) return z.replaceChildren(el("h2", {}, "Spot prüfen"), el("p", {}, "Tippe mit dem Werkzeug „Ansehen“ auf eine Stelle der Karte. Du siehst dann, ob dort Floor Loot liegen kann, welche Kisten in der Nähe stehen und was du mit welcher Chance findest."));
   karte.spot.r = radius; karte.neu();
   if (!behaelter) return z.replaceChildren(el("p", {}, "Loot wird geladen …"));
-  const { da, feld, punkte, eigen } = zaehle(), pt = chance("truhe"), wackel = (da.truhe || 0), sicher = (da.truhe100 || 0) + (da.selten || 0), truhen = wackel + sicher;
+  const { da, feld, nah, punkte, eigen } = zaehle(), pt = chance("truhe"), wackel = (da.truhe || 0), sicher = (da.truhe100 || 0) + (da.selten || 0), truhen = wackel + sicher;
   const ort = k.pois.map(p => [Math.hypot(p[1] - karte.spot.x, p[2] - karte.spot.y) / 100, p[0]]).sort((a, b) => a[0] - b[0])[0];
+  const stellen = Math.round(nah + .2);  // ab 0,3 erwarteten Punkten zählt es als „hier“
   const liste = el("ul", { class: "liste" }), items = itemChancen(da, punkte, eigen);
   const fuelle = () => { const t = items.filter(([i]) => passt(i)); liste.replaceChildren(...(t.length ? t.map(([i, p]) => itemZeile(i, proz(p))) : [nichts()])); };
   const T = treffer && EBENEN[treffer.k], eigene = Object.entries(eigen);
@@ -145,11 +154,14 @@ export function zeigeSpot() {
     T && el("ul", { class: "liste", style: "margin-bottom:18px" }, el("li", {}, ikon(treffer.k), el("span", {}, T.name, el("small", {}, T.info)), el("span", { class: "w" }, chance(treffer.k) ? proz(chance(treffer.k)) : ""))),
     el("h2", {}, ort && ort[0] < 150 ? `Spot bei ${ort[1]}` : "Dieser Spot"),
     !k.objekte ? el("div", { class: "antwort" }, el("strong", {}, "Floor Loot nicht bekannt"), el("p", {}, "Für diese Insel verraten die Spieldateien keine Standorte. Trag Truhen und Floor Loot mit dem Werkzeug „Objekt“ ein, dann rechnet die Seite hier deine Chancen aus."))
-      : el("div", { class: "antwort" + (feld ? " ja" : "") }, feld ? [
+      : el("div", { class: "antwort" + (stellen ? " ja" : "") }, stellen ? [
         el("strong", {}, "Ja, hier gibt es Floor Loot"),
-        el("p", {}, `In diesem Feld (128 × 128 m) ${feld[3] === 1 ? "liegt 1 Floor-Loot-Punkt" : `liegen ${feld[3]} Floor-Loot-Punkte`}. ${bodenLeer() > .001 ? `Jeder Punkt gibt zu ${proz(1 - bodenLeer())} etwas her, zu ${proz(bodenLeer())} bleibt er leer.` : "Jeder Punkt gibt immer etwas her."}`),
-        el("p", { class: "leise" }, "Den genauen Platz im Feld verraten die Spieldateien nicht."),
-      ] : [el("strong", {}, "Nein, hier liegt kein Floor Loot"), el("p", {}, "In diesem Feld (128 × 128 m) gibt es keinen Floor-Loot-Punkt. Loot kommt hier nur aus Kisten und anderen Objekten.")]),
+        el("p", {}, `Im Umkreis von ${radius} m ${stellen === 1 ? "liegt etwa 1 Floor-Loot-Punkt" : `liegen etwa ${stellen} Floor-Loot-Punkte`}. ${bodenLeer() > .001 ? `Jeder Punkt gibt zu ${proz(1 - bodenLeer())} etwas her, zu ${proz(bodenLeer())} bleibt er leer.` : "Jeder Punkt gibt immer etwas her."}`),
+        el("p", { class: "leise" }, "Der Platz ist errechnet und meist auf 10 bis 30 m genau."),
+      ] : feld ? [
+        el("strong", {}, "Vielleicht gibt es hier Floor Loot"),
+        el("p", {}, `Irgendwo in diesem Feld (128 × 128 m) ${feld[3] === 1 ? "liegt 1 Floor-Loot-Punkt" : `liegen ${feld[3]} Floor-Loot-Punkte`}. Wo genau, verraten die Spieldateien nicht.`),
+      ] : [el("strong", {}, "Nein, hier ist kein Floor Loot bekannt"), el("p", {}, `Im Umkreis von ${radius} m gibt es keinen Floor-Loot-Punkt. Loot kommt hier nur aus Kisten und anderen Objekten.`)]),
     el("label", { class: "feld", for: "radius" }, "Umkreis: ", el("output", { for: "radius" }, radius + " m")),
     el("input", { type: "range", id: "radius", min: 10, max: 150, step: 5, value: radius, oninput: e => { e.target.previousSibling.querySelector("output").textContent = e.target.value + " m"; karte.spot.r = +e.target.value; karte.neu(); }, onchange: e => { radius = +e.target.value; merke("dropheat-radius", radius); zeigeSpot(); $("#radius").focus(); } }),
     el("h2", {}, "Im Umkreis"),
@@ -158,7 +170,7 @@ export function zeigeSpot() {
       eigene.map(([e, n]) => el("li", {}, ikon(e), el("span", {}, EIGENE[e], el("small", {}, "selbst eingetragen")), el("span", { class: "w" }, n + " ×")))) : el("p", { class: "leise" }, "Nichts in diesem Umkreis."),
     truhen > 0 && pt < 1 && el("p", { style: "margin-top:12px" }, `Im Schnitt ${truhen === 1 ? "steht" : "stehen"} hier ${(wackel * pt + sicher).toLocaleString("de-DE", { maximumFractionDigits: 1 })} von ${truhen} ${truhen === 1 ? "Truhe" : "Truhen"}. Mindestens eine: ${proz(sicher ? 1 : 1 - (1 - pt) ** wackel)}.`),
     el("h2", {}, "Was du hier findest"),
-    items.length ? [el("p", { class: "leise" }, `Chance, dass das Item im Umkreis mindestens einmal liegt, wenn ihr alles lootet.${punkte ? ` Floor Loot ist nach Fläche geschätzt: etwa ${Math.max(1, Math.round(punkte))} ${Math.round(punkte) > 1 ? "Punkte" : "Punkt"}.` : ""}`), filterleiste(zeigeSpot, fuelle), liste]
+    items.length ? [el("p", { class: "leise" }, `Chance, dass das Item im Umkreis mindestens einmal liegt, wenn ihr alles lootet.${punkte ? ` Floor Loot ist geschätzt: etwa ${Math.max(1, Math.round(punkte))} ${Math.round(punkte) > 1 ? "Punkte" : "Punkt"}.` : ""}`), filterleiste(zeigeSpot, fuelle), liste]
       : el("p", { class: "leise" }, "Nichts. Vergrößere den Umkreis oder tippe woanders hin."),
   ].flat(3).filter(Boolean));
   fuelle();

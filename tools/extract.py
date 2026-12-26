@@ -6,7 +6,7 @@ Schritt 2: python3 tools/build_data.py <arbeitsordner>
 
 Bleibt absichtlich unter dem Limit der API (240 Anfragen/Minute).
 """
-import json, os, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import json, math, os, re, statistics, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 API = "https://prod.fn-api.cc/v1"
@@ -50,7 +50,6 @@ def ref(o):
 
 def world_pos(exports, comp):
     """Position einer Komponente; Eltern-Komponenten werden mit Drehung (Yaw) eingerechnet."""
-    import math
     x = y = z = 0.0
     seen = 0
     while comp is not None and seen < 12:
@@ -87,25 +86,100 @@ def cell(path):
     return path, out
 
 
-def floor_loot(main_path):
-    """Floor Loot liegt nicht als Position in den Dateien, aber jeder Punkt ist einer Kartenzelle (128 m) zugeordnet."""
+KENNUNG = re.compile(r"(.*)_UAID_([0-9A-F]+)_(?:([0-9a-f]{16})_)?(\d+)$")
+
+
+def anteil(werte, f):
+    werte = sorted(werte)
+    return werte[min(len(werte) - 1, int(f * len(werte)))]
+
+
+def kreis(objekte):
+    """Mitte (Median) und Radius einer Gruppe von Objekten. 1,5-mal die 80-%-Streuung, mindestens 12 m:
+    An Kisten mit bekanntem Platz geprüft, siehe probe()."""
+    x, y = statistics.median(o[2] for o in objekte), statistics.median(o[3] for o in objekte)
+    return x, y, max(1200, 1.5 * anteil([math.hypot(o[2] - x, o[3] - y) for o in objekte], .8))
+
+
+MAX_RADIUS = 6000  # Ungenauer als 60 m: dann lieber ehrlich nur das Feld zeigen
+
+
+def kennungen(path):
+    """Kennung und Platz aller Objekte einer Zelle: (Gruppe, Ort, x, y, Klasse)"""
+    ex = get(f"{API}/assets/json?path={urllib.parse.quote(path[:-5], safe='')}") or []
+    out = []
+    for e in ex if isinstance(ex, list) else []:
+        p, m = e.get("Properties") or {}, KENNUNG.match(e.get("Name", ""))
+        root = ref(p["RootComponent"]) if m and p.get("RootComponent") else None
+        if root is not None and root < len(ex) and (ex[root].get("Properties") or {}).get("RelativeLocation"):
+            x, y, _ = world_pos(ex, root)
+            out.append(((m[2], m[3]), m[3], x, y, m[1]))
+    return out
+
+
+def stelle(gruppe, ort, objekte, ohne=None):
+    """Schätzt den Platz: erst über Objekte mit derselben Kennung, sonst über den ganzen Ort."""
+    for i, wert in ((0, gruppe), (1, ort)):
+        g = [o for o in objekte if o[i] == wert and o is not ohne] if wert else []
+        if g:
+            k = kreis(g)
+            if k[2] <= MAX_RADIUS:
+                return k
+    return None
+
+
+def probe(zellen):
+    """Misst die Genauigkeit an Kisten, deren Platz bekannt ist."""
+    ab, drin, alle = [], 0, 0
+    for objekte in zellen.values():
+        for o in objekte:
+            if o[4].startswith("Tiered_") and "Warmup" not in o[4]:
+                alle += 1
+                k = stelle(o[0], o[1], objekte, o)
+                if k:
+                    d = math.hypot(k[0] - o[2], k[1] - o[3])
+                    ab.append(d); drin += d <= k[2]
+    if ab:
+        print(f"Probe: {len(ab)} von {alle} Kisten, Abstand Median {anteil(ab, .5) / 100:.0f} m, 80 %: {anteil(ab, .8) / 100:.0f} m, im Kreis {drin / len(ab):.0%}", flush=True)
+
+
+def floor_loot(main_path, cells):
+    """Floor Loot liegt nicht als Position in den Dateien. Bekannt sind nur die Kartenzelle (128 m) und die Kennung
+    des Punkts. Objekte mit derselben Kennung stehen dicht beieinander, daraus ergibt sich der ungefähre Platz.
+    boden.json: [x, y, Radius, Anzahl], floor.json: der Rest als [x, y, Feldgröße, Anzahl]."""
     d = get(f"{API}/assets/json?path={urllib.parse.quote(main_path[:-5], safe='')}")
     bounds, remap = {}, []
     for e in d or []:
         if e["Type"] == "WorldPartitionRuntimeCellDataHashSet":
             bounds[e["Outer"]["ObjectName"].rstrip("'").split(".")[-1]] = e["Properties"].get("CellBounds")
         elif e["Type"] == "WorldPartitionLevelStreamingPolicy":
-            remap = e["Properties"].get("SubObjectsToCellRemapping", [])
-    count = {}
+            remap += e["Properties"].get("SubObjectsToCellRemapping", [])
+    punkte = {}
     for r in remap:
-        b = bounds.get(r["Value"])
-        if "FloorLoot" in r["Key"] and "Warmup" not in r["Key"] and b:
-            size = round(b["Max"]["X"] - b["Min"]["X"])
-            k = (round(b["Min"]["X"]), round(b["Min"]["Y"]), size)
-            count[k] = count.get(k, 0) + 1
-    with open(os.path.join(WORK, "floor.json"), "w") as f:
-        json.dump([[*k, n] for k, n in count.items()], f)
-    print(sum(count.values()), "Floor-Loot-Punkte", flush=True)
+        if "FloorLoot" in r["Key"] and "Warmup" not in r["Key"] and bounds.get(r["Value"]):
+            punkte.setdefault(r["Value"], []).append(KENNUNG.match(r["Key"]))
+    # Eine Zelle kann mehrere Dateien haben (Zusätze einzelner Spielmodi)
+    da = [(c.split("/")[-1][:-5], c) for c in cells if c.split("/")[-1][:-5] in punkte]
+    zellen = {}
+    with ThreadPoolExecutor(8) as pool:
+        for (z, _), objekte in zip(da, pool.map(lambda e: kennungen(e[1]), da)):
+            zellen.setdefault(z, []).extend(objekte)
+    probe(zellen)
+    stellen, felder = {}, {}
+    for z, ms in punkte.items():
+        b = bounds[z]
+        x0, y0, size = round(b["Min"]["X"]), round(b["Min"]["Y"]), round(b["Max"]["X"] - b["Min"]["X"])
+        for m in ms:
+            k = stelle((m[2], m[3]), m[3], zellen.get(z, [])) if m else None
+            if k:
+                k = (round(min(max(k[0], x0), x0 + size)), round(min(max(k[1], y0), y0 + size)), round(k[2]))
+                stellen[k] = stellen.get(k, 0) + 1
+            else:
+                felder[x0, y0, size] = felder.get((x0, y0, size), 0) + 1
+    for name, werte in (("boden", stellen), ("floor", felder)):
+        with open(os.path.join(WORK, name + ".json"), "w") as f:
+            json.dump([[*k, n] for k, n in werte.items()], f)
+    print(sum(stellen.values()), "Floor-Loot-Punkte an", len(stellen), "Stellen,", sum(felder.values()), "nur als Feld", flush=True)
 
 
 HIDDEN = ("Spawner_VendingMachine", "SpriteChest_Spawner")
@@ -142,10 +216,10 @@ def main():
     listing = get(f"{API}/assets/paths?extension=umap&limit=0&format=text", raw=True)
     cells = sorted({l.strip() for l in listing.splitlines() if f"/{MAP}/_Generated_/" in l})
     print(len(cells), "Zellen", flush=True)
-    floor_loot(next(l.strip() for l in listing.splitlines() if l.strip().endswith(f"/Content/Maps/{MAP}.umap") and "/EDL/" not in l))
-    hidden_objects()
+    floor_loot(next(l.strip() for l in listing.splitlines() if l.strip().endswith(f"/Content/Maps/{MAP}.umap") and "/EDL/" not in l), cells)
     if "--nur-floor" in sys.argv:
         return
+    hidden_objects()
     done = 0
     with open(os.path.join(WORK, "actors.jsonl"), "w") as f, ThreadPoolExecutor(8) as pool:
         for path, actors in pool.map(cell, cells):
